@@ -1,0 +1,57 @@
+import numpy as np
+import pandas as pd
+from scipy.stats import norm
+from snowflake.snowpark.context import get_active_session
+
+# 1. Get the built-in Snowflake session directly (no password or external URL needed!)
+session = get_active_session()
+
+# 2. Set your Roll Number (last 3 digits of your USN)
+R = 45  # <-- CHANGE THIS TO YOUR ROLL NUMBER
+np.random.seed(100 + R)
+
+# 3. Generate all 4 datasets
+V0, mu, sigma = 1_000_000, 0.0005, 0.015
+ret_1000 = np.random.normal(mu, sigma, 1000)
+df_portfolio_pnl = pd.DataFrame({
+    "DAY": np.arange(1, 1001),
+    "DAILY_RETURN": ret_1000,
+    "PNL": ret_1000 * V0
+})
+
+ret_mc = np.random.normal(mu, sigma, 10000)
+df_mc_paths = pd.DataFrame({
+    "TRIAL_ID": np.arange(1, 10001),
+    "SIMULATED_RETURN": ret_mc,
+    "SIMULATED_PNL": ret_mc * V0
+})
+
+def sim_credit(rho, n_trials=1000, n_loans=100, pd_val=0.05, lgd=0.40, ead=100000):
+    thresh = norm.ppf(pd_val)
+    M = np.random.normal(0, 1, (n_trials, 1))
+    eps = np.random.normal(0, 1, (n_trials, n_loans))
+    Z = np.sqrt(rho) * M + np.sqrt(1 - rho) * eps
+    defaults = (Z < thresh).sum(axis=1)
+    return pd.DataFrame({
+        "TRIAL_ID": np.arange(1, n_trials + 1),
+        "DEFAULTS_COUNT": defaults,
+        "TOTAL_LOSS": defaults * lgd * ead
+    })
+
+df_credit_div = sim_credit(rho=0.0)
+df_credit_conc = sim_credit(rho=0.35)
+
+# 4. Create FA_DB.RISK_ANALYTICS and write all 4 tables directly
+session.sql("CREATE DATABASE IF NOT EXISTS FA_DB").collect()
+session.sql("CREATE SCHEMA IF NOT EXISTS FA_DB.RISK_ANALYTICS").collect()
+session.sql("USE DATABASE FA_DB").collect()
+session.sql("USE SCHEMA RISK_ANALYTICS").collect()
+
+for name, df in [
+    ("PORTFOLIO_PNL", df_portfolio_pnl),
+    ("MC_MARKET_PATHS", df_mc_paths),
+    ("CREDIT_DIVERSIFIED", df_credit_div),
+    ("CREDIT_CONCENTRATED", df_credit_conc),
+]:
+    session.write_pandas(df, name, auto_create_table=True, overwrite=True, quote_identifiers=False)
+    print(f"✅ Uploaded {name}: {len(df)} rows")
